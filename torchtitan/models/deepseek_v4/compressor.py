@@ -242,6 +242,12 @@ class Indexer(Module):
         return_scores: bool,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Project features and return document-local selections and requested scores."""
+        tp_group = spmd_mesh_group("tp")
+        if tp_group is not None and spmd.is_type_checking():
+            # The indexer is TP-invariant: its params only receive the aux-loss
+            # gradient, which is identical on every rank.
+            x = spmd.reinterpret_no_grad(x, "tp", dst=spmd.I)
+            qr = spmd.reinterpret_no_grad(qr, "tp", dst=spmd.I)
         seqlen = x.size(0)
         rd = self.rope_head_dim
         q = self.wq_b(qr)
@@ -260,6 +266,15 @@ class Indexer(Module):
         # The scale reads the weights_proj output with bare ops.
         remat.recompute_needs_tensor(weights)
         weights = weights * (self.softmax_scale * self.num_index_heads**-0.5)
+        if (
+            tp_group is not None
+            and spmd.is_type_checking()
+            and not torch.is_grad_enabled()
+        ):
+            # Without grad, mixing I with R collapses to R. Restore the
+            # invariant type expected by the selection boundary.
+            q = spmd.reinterpret_no_grad(q, "tp", dst=spmd.I)
+            k = spmd.reinterpret_no_grad(k, "tp", dst=spmd.I)
         return self.inner_indexer(
             q,
             k,
@@ -539,8 +554,4 @@ class SparseIndexerLoss(AuxLoss):
             slot_valid_TK=slot_valid_TK,
             mass_weighted=self.mass_weighted,
         )
-        # TP-replicated students sum their gradients. Keep the globally correct
-        # metric, but contribute only 1/TP of its gradient on each rank.
-        tp_size = spmd_mesh_size("tp")
-        raw_sum = raw_sum.detach() + (raw_sum - raw_sum.detach()) / tp_size
         return self.inject(raw_sum, carrier=carrier, denominator=denominator)
