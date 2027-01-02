@@ -103,6 +103,38 @@ class MuseGlimmerVisionStateDictAdapterTest(unittest.TestCase):
             torch.testing.assert_close(restored[key], tensor, rtol=0, atol=0, msg=key)
         config.build().load_state_dict(restored, strict=True)
 
+    def test_text_only_adapter_skips_vision_keys(self) -> None:
+        mm_config = build_muse_glimmer_model_config(
+            "debugmodel_mm", seq_len=8, parallelism=ParallelismConfig()
+        )
+        mm_model = mm_config.build()
+        mm_model.init_states()
+        mm_state = mm_model.state_dict()
+        mm_hf = MuseGlimmerStateDictAdapter(mm_config, hf_assets_path=None).to_hf(
+            mm_state
+        )
+
+        text_config = build_muse_glimmer_model_config(
+            "debugmodel", seq_len=8, parallelism=ParallelismConfig()
+        )
+        text_model = text_config.build()
+        expected_keys = text_model.state_dict().keys()
+        text_adapter = MuseGlimmerStateDictAdapter(text_config, hf_assets_path=None)
+
+        restored = text_adapter.from_hf(mm_hf)
+        self.assertEqual(restored.keys(), expected_keys)
+        for key in expected_keys:
+            torch.testing.assert_close(
+                restored[key], mm_state[key], rtol=0, atol=0, msg=key
+            )
+        text_model.load_state_dict(restored, strict=True)
+
+        exported = text_adapter.to_hf(mm_state)
+        expected_hf = text_adapter.to_hf(restored)
+        self.assertEqual(exported.keys(), expected_hf.keys())
+        for key, tensor in expected_hf.items():
+            torch.testing.assert_close(exported[key], tensor, rtol=0, atol=0, msg=key)
+
 
 class HuggingFaceStorageReaderTest(unittest.TestCase):
     def setUp(self) -> None:

@@ -13,9 +13,10 @@ Converts between torchtitan's native Muse Glimmer state dict and the released
 HuggingFace ``MuseGlimmerForConditionalGeneration`` safetensors layout
 (``meta-models/Muse-Glimmer-30B``), so checkpoints can be saved/loaded in HF
 format (``checkpointer.last_save_in_hf`` / ``checkpointer.initial_load_in_hf``) and
-so a HF<->titan parity check is possible. Both the text decoder and the vision
-stack (encoder/adapter/projection) are mapped, matching the VLM convention used
-by ``qwen3_5`` / ``kimi_k2_7``.
+so a HF<->titan parity check is possible. Multimodal configs map both the text
+decoder and the vision stack (encoder/adapter/projection), while text-only
+configs map only the decoder and skip vision keys, matching the VLM convention
+used by ``qwen3_5`` / ``kimi_k2_7``.
 
 This mapping was validated against the *actual* released checkpoint's
 ``model.safetensors.index.json``, its ``config.json``, and the
@@ -85,7 +86,6 @@ class MuseGlimmerStateDictAdapter(StateDictAdapter):
         self.hf_assets_path = hf_assets_path
 
         p = _HF_TEXT_PREFIX
-        v = _HF_VISION_PREFIX
         # torchtitan native FQN (values)  <->  released HF FQN (keys)
         self.from_hf_map = {
             # ===== Text decoder =====
@@ -109,37 +109,43 @@ class MuseGlimmerStateDictAdapter(StateDictAdapter):
             # Final norm + head
             f"{p}norm.weight": "norm.weight",
             "lm_head.weight": "lm_head.weight",
-            # ===== Vision tower =====
-            # Patch embedding (Linear on both sides) + learned position table
-            f"{v}patch_embedder.patch_embedding.weight": "vision_encoder.conv1_linear.weight",
-            f"{v}patch_embedder.position_embedding_table.weight": "vision_encoder.positional_embedding_vlm",
-            # Pre/post layernorms
-            f"{v}ln_pre.weight": "vision_encoder.ln_pre.weight",
-            f"{v}ln_pre.bias": "vision_encoder.ln_pre.bias",
-            f"{v}ln_post.weight": "vision_encoder.ln_post.weight",
-            f"{v}ln_post.bias": "vision_encoder.ln_post.bias",
-            # Vision transformer blocks (HF: vision_tower.layers, split q/k/v; q/k permuted)
-            f"{v}layers.{{}}.attn.q_proj.weight": "vision_encoder.layers.{}.attn.wq.weight",
-            f"{v}layers.{{}}.attn.q_proj.bias": "vision_encoder.layers.{}.attn.wq.bias",
-            f"{v}layers.{{}}.attn.k_proj.weight": "vision_encoder.layers.{}.attn.wk.weight",
-            f"{v}layers.{{}}.attn.k_proj.bias": "vision_encoder.layers.{}.attn.wk.bias",
-            f"{v}layers.{{}}.attn.v_proj.weight": "vision_encoder.layers.{}.attn.wv.weight",
-            f"{v}layers.{{}}.attn.v_proj.bias": "vision_encoder.layers.{}.attn.wv.bias",
-            f"{v}layers.{{}}.attn.proj.weight": "vision_encoder.layers.{}.attn.proj.weight",
-            f"{v}layers.{{}}.attn.proj.bias": "vision_encoder.layers.{}.attn.proj.bias",
-            f"{v}layers.{{}}.mlp.fc1.weight": "vision_encoder.layers.{}.mlp.linear_fc1.weight",
-            f"{v}layers.{{}}.mlp.fc1.bias": "vision_encoder.layers.{}.mlp.linear_fc1.bias",
-            f"{v}layers.{{}}.mlp.fc2.weight": "vision_encoder.layers.{}.mlp.linear_fc2.weight",
-            f"{v}layers.{{}}.mlp.fc2.bias": "vision_encoder.layers.{}.mlp.linear_fc2.bias",
-            f"{v}layers.{{}}.norm1.weight": "vision_encoder.layers.{}.norm1.weight",
-            f"{v}layers.{{}}.norm1.bias": "vision_encoder.layers.{}.norm1.bias",
-            f"{v}layers.{{}}.norm2.weight": "vision_encoder.layers.{}.norm2.weight",
-            f"{v}layers.{{}}.norm2.bias": "vision_encoder.layers.{}.norm2.bias",
-            # Vision adapter + projection to LLM dim
-            "model.vision_adapter.fc1.weight": "vision_adapter.c_fc.weight",
-            "model.vision_adapter.fc2.weight": "vision_adapter.c_proj.weight",
-            "model.vision_projection.weight": "vision_projection.weight",
         }
+        if isinstance(model_config, MultimodalModel.Config):
+            v = _HF_VISION_PREFIX
+            self.from_hf_map.update(
+                {
+                    # ===== Vision tower =====
+                    # Patch embedding (Linear on both sides) + learned position table
+                    f"{v}patch_embedder.patch_embedding.weight": "vision_encoder.conv1_linear.weight",
+                    f"{v}patch_embedder.position_embedding_table.weight": "vision_encoder.positional_embedding_vlm",
+                    # Pre/post layernorms
+                    f"{v}ln_pre.weight": "vision_encoder.ln_pre.weight",
+                    f"{v}ln_pre.bias": "vision_encoder.ln_pre.bias",
+                    f"{v}ln_post.weight": "vision_encoder.ln_post.weight",
+                    f"{v}ln_post.bias": "vision_encoder.ln_post.bias",
+                    # Vision transformer blocks (HF: vision_tower.layers, split q/k/v; q/k permuted)
+                    f"{v}layers.{{}}.attn.q_proj.weight": "vision_encoder.layers.{}.attn.wq.weight",
+                    f"{v}layers.{{}}.attn.q_proj.bias": "vision_encoder.layers.{}.attn.wq.bias",
+                    f"{v}layers.{{}}.attn.k_proj.weight": "vision_encoder.layers.{}.attn.wk.weight",
+                    f"{v}layers.{{}}.attn.k_proj.bias": "vision_encoder.layers.{}.attn.wk.bias",
+                    f"{v}layers.{{}}.attn.v_proj.weight": "vision_encoder.layers.{}.attn.wv.weight",
+                    f"{v}layers.{{}}.attn.v_proj.bias": "vision_encoder.layers.{}.attn.wv.bias",
+                    f"{v}layers.{{}}.attn.proj.weight": "vision_encoder.layers.{}.attn.proj.weight",
+                    f"{v}layers.{{}}.attn.proj.bias": "vision_encoder.layers.{}.attn.proj.bias",
+                    f"{v}layers.{{}}.mlp.fc1.weight": "vision_encoder.layers.{}.mlp.linear_fc1.weight",
+                    f"{v}layers.{{}}.mlp.fc1.bias": "vision_encoder.layers.{}.mlp.linear_fc1.bias",
+                    f"{v}layers.{{}}.mlp.fc2.weight": "vision_encoder.layers.{}.mlp.linear_fc2.weight",
+                    f"{v}layers.{{}}.mlp.fc2.bias": "vision_encoder.layers.{}.mlp.linear_fc2.bias",
+                    f"{v}layers.{{}}.norm1.weight": "vision_encoder.layers.{}.norm1.weight",
+                    f"{v}layers.{{}}.norm1.bias": "vision_encoder.layers.{}.norm1.bias",
+                    f"{v}layers.{{}}.norm2.weight": "vision_encoder.layers.{}.norm2.weight",
+                    f"{v}layers.{{}}.norm2.bias": "vision_encoder.layers.{}.norm2.bias",
+                    # Vision adapter + projection to LLM dim
+                    "model.vision_adapter.fc1.weight": "vision_adapter.c_fc.weight",
+                    "model.vision_adapter.fc2.weight": "vision_adapter.c_proj.weight",
+                    "model.vision_projection.weight": "vision_projection.weight",
+                }
+            )
 
     # ---- HF split-half <-> ComplexRoPE interleaved permute (as in Llama3) ----
     # These reshape the row (dim-0) axis, which is invalid on a tensor sharded
